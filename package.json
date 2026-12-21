@@ -1,0 +1,22 @@
+{
+  "name": "humtune",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@spotify/basic-pitch": "^1.0.1",
+    "@tonejs/midi": "^2.0.28",
+    "tone": "^15.1.22"
+  },
+  "devDependencies": {
+    "vite": "^8.4.5"
+  },
+  "private": true,
+  "type": "module"
+}

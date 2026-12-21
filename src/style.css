@@ -1,0 +1,72 @@
+:root {
+  color-scheme: dark;
+  --bg: #14161c;
+  --panel: #1e2129;
+  --text: #eceef3;
+  --muted: #9aa1b2;
+  --accent: #ffb347;
+  --rec: #ff5a5f;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+main {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 16px) 16px 32px;
+}
+
+header h1 { margin: 0; font-size: 28px; }
+.sub { margin: 4px 0 20px; color: var(--muted); }
+
+.controls { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+
+button {
+  font: inherit;
+  border: 0;
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+button:disabled { opacity: 0.4; }
+button.primary { background: var(--accent); color: #1b1300; font-weight: 600; }
+button.big { font-size: 20px; padding: 18px; }
+button.recording { background: var(--rec); color: white; animation: pulse 1.2s infinite; }
+
+@keyframes pulse { 50% { opacity: 0.7; } }
+
+.file { color: var(--muted); font-size: 14px; text-align: center; }
+.file input { display: block; margin: 6px auto 0; color: var(--muted); }
+
+.status { min-height: 1.4em; color: var(--muted); text-align: center; }
+
+.progress { height: 6px; background: var(--panel); border-radius: 3px; overflow: hidden; }
+.progress div { height: 100%; width: 0; background: var(--accent); transition: width 0.1s; }
+
+.roll-wrap {
+  overflow-x: auto;
+  background: var(--panel);
+  border-radius: 12px;
+  margin-top: 8px;
+}
+#roll { display: block; height: 260px; }
+
+.hint { color: var(--muted); font-size: 14px; }
+
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.row button { flex: 1; }
+
+.settings { flex-direction: column; }
+.settings label { display: flex; align-items: center; gap: 12px; color: var(--muted); white-space: nowrap; }
+.settings select, .settings input { flex: 1; }
+select { font: inherit; background: var(--panel); color: var(--text); border: 0; border-radius: 8px; padding: 6px; }

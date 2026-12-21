@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="哼歌譜" />
+    <meta name="theme-color" content="#14161c" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="icon.svg" />
+    <title>哼歌譜</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>哼歌譜</h1>
+        <p class="sub">哼一段旋律，聽它用鋼琴彈出來</p>
+      </header>
+
+      <section class="controls">
+        <button id="recordBtn" class="primary big">● 開始錄音</button>
+        <label class="file">
+          或上傳錄音檔
+          <input id="fileInput" type="file" accept="audio/*" />
+        </label>
+      </section>
+
+      <p id="status" class="status">準備好了就按「開始錄音」</p>
+      <div id="progress" class="progress" hidden><div></div></div>
+
+      <section id="result" hidden>
+        <div class="roll-wrap">
+          <canvas id="roll"></canvas>
+        </div>
+        <p id="noteSummary" class="hint"></p>
+
+        <div class="row">
+          <button id="playPiano" class="primary">▶ 鋼琴</button>
+          <button id="playOriginal">▶ 原音</button>
+          <button id="stopBtn">■ 停止</button>
+        </div>
+
+        <div class="row settings">
+          <label>移調
+            <select id="octave">
+              <option value="-12">低八度</option>
+              <option value="0" selected>原調</option>
+              <option value="12">高八度</option>
+            </select>
+          </label>
+          <label>靈敏度
+            <input id="sensitivity" type="range" min="0.2" max="0.8" step="0.05" value="0.45" />
+          </label>
+        </div>
+
+        <div class="row">
+          <button id="downloadMidi">⬇ 下載 MIDI</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

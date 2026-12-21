@@ -1,0 +1,330 @@
+import * as Tone from 'tone';
+import { Midi } from '@tonejs/midi';
+import { toModelBuffer, analyze, extractMelody } from './transcribe.js';
+
+const MODEL_URL = `${import.meta.env.BASE_URL}model/model.json`;
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  record: $('recordBtn'),
+  file: $('fileInput'),
+  status: $('status'),
+  progress: $('progress'),
+  result: $('result'),
+  roll: $('roll'),
+  summary: $('noteSummary'),
+  playPiano: $('playPiano'),
+  playOriginal: $('playOriginal'),
+  stop: $('stopBtn'),
+  octave: $('octave'),
+  sensitivity: $('sensitivity'),
+  download: $('downloadMidi'),
+};
+
+const state = {
+  audioBuffer: null, // original recording
+  raw: null, // model output, reused when sensitivity changes
+  melody: [], // [{ start, duration, midi, velocity }]
+  recorder: null,
+  playheadStart: null,
+  playheadRaf: 0,
+};
+
+// ---------- Piano ----------
+
+const piano = new Tone.Sampler({
+  urls: {
+    A0: 'A0.mp3', C1: 'C1.mp3', 'D#1': 'Ds1.mp3', 'F#1': 'Fs1.mp3',
+    A1: 'A1.mp3', C2: 'C2.mp3', 'D#2': 'Ds2.mp3', 'F#2': 'Fs2.mp3',
+    A2: 'A2.mp3', C3: 'C3.mp3', 'D#3': 'Ds3.mp3', 'F#3': 'Fs3.mp3',
+    A3: 'A3.mp3', C4: 'C4.mp3', 'D#4': 'Ds4.mp3', 'F#4': 'Fs4.mp3',
+    A4: 'A4.mp3', C5: 'C5.mp3', 'D#5': 'Ds5.mp3', 'F#5': 'Fs5.mp3',
+    A5: 'A5.mp3', C6: 'C6.mp3', 'D#6': 'Ds6.mp3', 'F#6': 'Fs6.mp3',
+    A6: 'A6.mp3', C7: 'C7.mp3', 'D#7': 'Ds7.mp3', 'F#7': 'Fs7.mp3',
+    A7: 'A7.mp3', C8: 'C8.mp3',
+  },
+  release: 1,
+  baseUrl: 'https://tonejs.github.io/audio/salamander/',
+}).toDestination();
+
+const originalPlayer = new Tone.Player().toDestination();
+let pianoPart = null;
+
+// ---------- Helpers ----------
+
+function setStatus(text) {
+  ui.status.textContent = text;
+}
+
+function setProgress(fraction) {
+  if (fraction == null) {
+    ui.progress.hidden = true;
+    return;
+  }
+  ui.progress.hidden = false;
+  ui.progress.firstElementChild.style.width = `${Math.round(fraction * 100)}%`;
+}
+
+function noteName(midi) {
+  return `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
+}
+
+function transposedMelody() {
+  const shift = Number(ui.octave.value);
+  return state.melody.map((n) => ({ ...n, midi: n.midi + shift }));
+}
+
+// ---------- Recording ----------
+
+function pickMimeType() {
+  const types = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
+  return types.find((t) => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+}
+
+async function startRecording() {
+  await Tone.start(); // iOS needs audio unlocked from a tap
+  stopPlayback();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (err) {
+    setStatus('無法使用麥克風，請在設定裡允許這個網頁使用麥克風。');
+    console.error(err);
+    return;
+  }
+  const mimeType = pickMimeType();
+  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  const chunks = [];
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    const blob = new Blob(chunks, { type: recorder.mimeType });
+    await handleAudio(await blob.arrayBuffer());
+  };
+  recorder.start();
+  state.recorder = recorder;
+  ui.record.textContent = '■ 停止錄音';
+  ui.record.classList.add('recording');
+  setStatus('錄音中…哼完按停止');
+}
+
+function stopRecording() {
+  state.recorder?.stop();
+  state.recorder = null;
+  ui.record.textContent = '● 開始錄音';
+  ui.record.classList.remove('recording');
+}
+
+// ---------- Transcription ----------
+
+async function handleAudio(arrayBuffer) {
+  ui.record.disabled = true;
+  try {
+    setStatus('讀取錄音…');
+    const ctx = Tone.getContext().rawContext;
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    if (audioBuffer.duration < 0.5) {
+      setStatus('錄音太短了，再試一次。');
+      return;
+    }
+    state.audioBuffer = audioBuffer;
+    originalPlayer.buffer = new Tone.ToneAudioBuffer(audioBuffer);
+
+    setStatus('辨識音符中…（第一次會花比較久，要下載辨識模型）');
+    setProgress(0);
+    const modelBuffer = await toModelBuffer(audioBuffer);
+    state.raw = await analyze(modelBuffer, MODEL_URL, (p) => setProgress(p));
+    setProgress(null);
+    updateMelody();
+  } catch (err) {
+    console.error(err);
+    setProgress(null);
+    setStatus(`發生錯誤：${err.message || err}`);
+  } finally {
+    ui.record.disabled = false;
+  }
+}
+
+function updateMelody() {
+  if (!state.raw) return;
+  stopPlayback();
+  state.melody = extractMelody(state.raw, Number(ui.sensitivity.value));
+  ui.result.hidden = false;
+  if (state.melody.length === 0) {
+    setStatus('沒有聽到清楚的音，試著哼大聲一點，或把靈敏度調高。');
+  } else {
+    setStatus(`找到 ${state.melody.length} 個音，按「▶ 鋼琴」聽聽看`);
+  }
+  const names = transposedMelody().map((n) => noteName(n.midi));
+  ui.summary.textContent = names.length ? `音符：${names.join(' ')}` : '';
+  drawRoll();
+}
+
+// ---------- Piano roll ----------
+
+const PX_PER_SEC = 90;
+const LABEL_W = 40;
+
+function rollLayout() {
+  const notes = transposedMelody();
+  const duration = Math.max(state.audioBuffer?.duration || 0, ...notes.map((n) => n.start + n.duration));
+  const midis = notes.map((n) => n.midi);
+  const lo = (midis.length ? Math.min(...midis) : 60) - 2;
+  const hi = (midis.length ? Math.max(...midis) : 72) + 2;
+  return { notes, duration, lo, hi };
+}
+
+function drawRoll(playheadSec = null) {
+  const canvas = ui.roll;
+  const { notes, duration, lo, hi } = rollLayout();
+  const cssH = 260;
+  const cssW = Math.max(canvas.parentElement.clientWidth, LABEL_W + duration * PX_PER_SEC + 20);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+  canvas.width = cssW * dpr;
+  canvas.height = cssH * dpr;
+  const g = canvas.getContext('2d');
+  g.scale(dpr, dpr);
+
+  const rows = hi - lo + 1;
+  const rowH = cssH / rows;
+  const y = (midi) => (hi - midi) * rowH;
+  const x = (sec) => LABEL_W + sec * PX_PER_SEC;
+
+  // Rows: black keys darker, C rows labelled.
+  for (let m = lo; m <= hi; m++) {
+    const black = [1, 3, 6, 8, 10].includes(m % 12);
+    g.fillStyle = black ? '#191b22' : '#22252e';
+    g.fillRect(0, y(m), cssW, rowH);
+    g.fillStyle = '#9aa1b2';
+    g.font = '11px sans-serif';
+    g.textBaseline = 'middle';
+    if (m % 12 === 0 || rows <= 14) g.fillText(noteName(m), 4, y(m) + rowH / 2);
+  }
+  // Second grid lines.
+  g.strokeStyle = '#2d313c';
+  for (let s = 0; s <= duration; s++) {
+    g.beginPath();
+    g.moveTo(x(s), 0);
+    g.lineTo(x(s), cssH);
+    g.stroke();
+  }
+  // Notes.
+  for (const n of notes) {
+    g.fillStyle = `rgba(255, 179, 71, ${0.55 + 0.45 * n.velocity})`;
+    const w = Math.max(3, n.duration * PX_PER_SEC - 1);
+    g.beginPath();
+    g.roundRect(x(n.start), y(n.midi) + 1, w, Math.max(2, rowH - 2), 3);
+    g.fill();
+  }
+  if (playheadSec != null) {
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(x(playheadSec), 0);
+    g.lineTo(x(playheadSec), cssH);
+    g.stroke();
+  }
+}
+
+function startPlayhead(total) {
+  cancelAnimationFrame(state.playheadRaf);
+  const t0 = Tone.now();
+  const tick = () => {
+    const t = Tone.now() - t0;
+    if (t > total + 0.2) {
+      drawRoll();
+      return;
+    }
+    drawRoll(t);
+    const wrap = ui.roll.parentElement;
+    const px = LABEL_W + t * PX_PER_SEC;
+    if (px > wrap.scrollLeft + wrap.clientWidth - 40) wrap.scrollLeft = px - 60;
+    state.playheadRaf = requestAnimationFrame(tick);
+  };
+  ui.roll.parentElement.scrollLeft = 0;
+  tick();
+}
+
+// ---------- Playback ----------
+
+function stopPlayback() {
+  const transport = Tone.getTransport();
+  transport.stop();
+  transport.cancel();
+  pianoPart?.dispose();
+  pianoPart = null;
+  piano.releaseAll();
+  if (originalPlayer.state === 'started') originalPlayer.stop();
+  cancelAnimationFrame(state.playheadRaf);
+  if (state.melody.length) drawRoll();
+}
+
+async function playPiano() {
+  await Tone.start();
+  stopPlayback();
+  if (!piano.loaded) {
+    setStatus('載入鋼琴音色中…');
+    await Tone.loaded();
+    setStatus(`找到 ${state.melody.length} 個音`);
+  }
+  const notes = transposedMelody();
+  if (!notes.length) return;
+  pianoPart = new Tone.Part((time, n) => {
+    piano.triggerAttackRelease(Tone.Frequency(n.midi, 'midi').toNote(), n.duration, time, n.velocity);
+  }, notes.map((n) => [n.start, n])).start(0);
+  const transport = Tone.getTransport();
+  transport.start('+0.05');
+  const end = Math.max(...notes.map((n) => n.start + n.duration));
+  startPlayhead(end);
+}
+
+async function playOriginal() {
+  await Tone.start();
+  stopPlayback();
+  if (!originalPlayer.loaded) return;
+  originalPlayer.start();
+  startPlayhead(state.audioBuffer.duration);
+}
+
+// ---------- MIDI export ----------
+
+function downloadMidi() {
+  const midi = new Midi();
+  const track = midi.addTrack();
+  track.name = 'Melody';
+  track.instrument.number = 0; // Acoustic Grand Piano
+  for (const n of transposedMelody()) {
+    track.addNote({ midi: n.midi, time: n.start, duration: n.duration, velocity: n.velocity });
+  }
+  const blob = new Blob([midi.toArray()], { type: 'audio/midi' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+  a.href = url;
+  a.download = `hum-${stamp}.mid`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ---------- Wire up ----------
+
+ui.record.addEventListener('click', () => (state.recorder ? stopRecording() : startRecording()));
+ui.file.addEventListener('change', async () => {
+  const file = ui.file.files[0];
+  if (!file) return;
+  await Tone.start();
+  await handleAudio(await file.arrayBuffer());
+  ui.file.value = '';
+});
+ui.playPiano.addEventListener('click', playPiano);
+ui.playOriginal.addEventListener('click', playOriginal);
+ui.stop.addEventListener('click', stopPlayback);
+ui.octave.addEventListener('change', updateMelody);
+ui.sensitivity.addEventListener('change', updateMelody);
+ui.download.addEventListener('click', downloadMidi);
+window.addEventListener('resize', () => state.melody.length && drawRoll());
