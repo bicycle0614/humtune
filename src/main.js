@@ -1,6 +1,6 @@
 import * as Tone from 'tone';
 import { Midi } from '@tonejs/midi';
-import { toModelBuffer, analyze, extractMelody } from './transcribe.js';
+import { toModelBuffer, analyze, extractMelody, trimSilence } from './transcribe.js';
 
 const MODEL_URL = `${import.meta.env.BASE_URL}model/model.json`;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -10,6 +10,9 @@ const ui = {
   record: $('recordBtn'),
   file: $('fileInput'),
   status: $('status'),
+  liveWrap: $('liveWrap'),
+  liveWave: $('liveWave'),
+  liveTime: $('liveTime'),
   progress: $('progress'),
   result: $('result'),
   roll: $('roll'),
@@ -119,16 +122,77 @@ async function startRecording() {
   };
   recorder.start();
   state.recorder = recorder;
+  startLiveWave(stream);
   ui.record.textContent = '■ 停止錄音';
   ui.record.classList.add('recording');
   setStatus('錄音中…哼完按停止');
 }
 
 function stopRecording() {
+  stopLiveWave();
   state.recorder?.stop();
   state.recorder = null;
   ui.record.textContent = '● 開始錄音';
   ui.record.classList.remove('recording');
+}
+
+// ---------- Live waveform while recording ----------
+
+const live = { raf: 0, source: null, analyser: null, history: [], t0: 0 };
+
+function startLiveWave(stream) {
+  const ctx = Tone.getContext().rawContext;
+  live.source = ctx.createMediaStreamSource(stream);
+  live.analyser = ctx.createAnalyser();
+  live.analyser.fftSize = 1024;
+  live.source.connect(live.analyser); // not connected to the speakers
+  live.history = [];
+  live.t0 = performance.now();
+  ui.liveWrap.hidden = false;
+  const data = new Float32Array(live.analyser.fftSize);
+  const tick = () => {
+    live.analyser.getFloatTimeDomainData(data);
+    let sum = 0;
+    for (const v of data) sum += v * v;
+    live.history.push(Math.sqrt(sum / data.length));
+    drawLiveWave();
+    live.raf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function stopLiveWave() {
+  cancelAnimationFrame(live.raf);
+  live.source?.disconnect();
+  live.source = null;
+  ui.liveWrap.hidden = true;
+}
+
+function drawLiveWave() {
+  const canvas = ui.liveWave;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== w * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const BAR = 3;
+  const count = Math.floor(w / BAR);
+  const recent = live.history.slice(-count);
+  // Newest on the right, scrolling left, like a voice-memo app.
+  recent.forEach((level, i) => {
+    const amp = Math.min(1, Math.sqrt(level) * 1.4); // sqrt so quiet humming still shows
+    const bh = Math.max(2, amp * (h - 8));
+    const x = w - (recent.length - i) * BAR;
+    g.fillStyle = amp > 0.12 ? '#ff5a5f' : '#4a4f5c';
+    g.fillRect(x, (h - bh) / 2, BAR - 1, bh);
+  });
+  const secs = (performance.now() - live.t0) / 1000;
+  ui.liveTime.textContent = `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
 }
 
 // ---------- Transcription ----------
@@ -138,7 +202,11 @@ async function handleAudio(arrayBuffer) {
   try {
     setStatus('讀取錄音…');
     const ctx = Tone.getContext().rawContext;
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    const { buffer: audioBuffer, trimmedStart } = trimSilence(decoded, (ch, len, sr) =>
+      ctx.createBuffer(ch, len, sr),
+    );
+    state.trimNote = trimmedStart >= 0.3 ? `（已剪掉開頭 ${trimmedStart.toFixed(1)} 秒空白）` : '';
     if (audioBuffer.duration < 0.5) {
       setStatus('錄音太短了，再試一次。');
       return;
@@ -171,7 +239,7 @@ function updateMelody() {
   if (state.melody.length === 0) {
     setStatus('沒有聽到清楚的音，試著哼大聲一點，或把靈敏度調高。');
   } else {
-    setStatus(`找到 ${state.melody.length} 個音，按「▶ 鋼琴」聽聽看`);
+    setStatus(`找到 ${state.melody.length} 個音，按「▶ 鋼琴」聽聽看${state.trimNote || ''}`);
   }
   refreshView();
 }

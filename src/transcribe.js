@@ -200,3 +200,55 @@ export function absorbWobbles(melody, maxLen = 0.16) {
   }
   return notes;
 }
+
+/**
+ * Find where the singing starts and stops, so the silence people leave
+ * before and after humming can be cut off. Returns times in seconds, or
+ * null when nothing stands out from the background noise.
+ */
+export function findSoundRange(channelData, sampleRate) {
+  const hop = Math.round(sampleRate * 0.02);
+  const frames = Math.floor(channelData.length / hop);
+  if (frames < 5) return null;
+  const rms = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let j = i * hop; j < (i + 1) * hop; j++) sum += channelData[j] * channelData[j];
+    rms[i] = Math.sqrt(sum / hop);
+  }
+  const sorted = Array.from(rms).sort((a, b) => a - b);
+  const floor = sorted[Math.floor(frames * 0.1)];
+  const peak = sorted[Math.floor(frames * 0.95)];
+  if (peak < floor * 3 || peak < 0.005) return null; // no clear voice
+  const threshold = Math.max(floor * 2, floor + (peak - floor) * 0.12);
+  // Need a few loud frames in a row so a click or bump doesn't count.
+  const RUN = 3;
+  const loud = (i) => {
+    for (let k = 0; k < RUN; k++) if (!(rms[i + k] > threshold)) return false;
+    return true;
+  };
+  let first = -1;
+  for (let i = 0; i <= frames - RUN; i++) if (loud(i)) { first = i; break; }
+  if (first < 0) return null;
+  let last = first;
+  for (let i = frames - RUN; i >= first; i--) if (loud(i)) { last = i + RUN; break; }
+  const t = hop / sampleRate;
+  return { start: first * t, end: last * t };
+}
+
+/** Copy of `buffer` without the silence before and after the singing. */
+export function trimSilence(buffer, makeBuffer) {
+  const mono = buffer.getChannelData(0);
+  const range = findSoundRange(mono, buffer.sampleRate);
+  if (!range) return { buffer, trimmedStart: 0 };
+  const start = Math.max(0, range.start - 0.15);
+  const end = Math.min(buffer.duration, range.end + 0.3);
+  if (start < 0.3 && buffer.duration - end < 0.3) return { buffer, trimmedStart: 0 };
+  const a = Math.floor(start * buffer.sampleRate);
+  const b = Math.floor(end * buffer.sampleRate);
+  const out = makeBuffer(buffer.numberOfChannels, b - a, buffer.sampleRate);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    out.copyToChannel(buffer.getChannelData(c).subarray(a, b), c);
+  }
+  return { buffer: out, trimmedStart: start, trimmedEnd: buffer.duration - end };
+}
