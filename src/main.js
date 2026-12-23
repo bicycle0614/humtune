@@ -20,6 +20,7 @@ const ui = {
   octave: $('octave'),
   sensitivity: $('sensitivity'),
   download: $('downloadMidi'),
+  del: $('deleteBtn'),
 };
 
 const state = {
@@ -311,6 +312,36 @@ function downloadMidi() {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+// ---------- Delete ----------
+
+let deleteTimer = 0;
+
+function resetDeleteButton() {
+  clearTimeout(deleteTimer);
+  ui.del.classList.remove('confirm');
+  ui.del.textContent = '🗑 刪除重錄';
+}
+
+/** First tap asks for confirmation, second tap within 3 s deletes. */
+function onDelete() {
+  if (!ui.del.classList.contains('confirm')) {
+    ui.del.classList.add('confirm');
+    ui.del.textContent = '再按一次確認刪除';
+    deleteTimer = setTimeout(resetDeleteButton, 3000);
+    return;
+  }
+  resetDeleteButton();
+  stopPlayback();
+  state.audioBuffer = null;
+  state.raw = null;
+  state.melody = [];
+  originalPlayer.buffer = new Tone.ToneAudioBuffer();
+  ui.result.hidden = true;
+  ui.summary.textContent = '';
+  setStatus('已刪除，準備好了就按「開始錄音」重錄');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 // ---------- Wire up ----------
 
 ui.record.addEventListener('click', () => (state.recorder ? stopRecording() : startRecording()));
@@ -327,4 +358,5 @@ ui.stop.addEventListener('click', stopPlayback);
 ui.octave.addEventListener('change', updateMelody);
 ui.sensitivity.addEventListener('change', updateMelody);
 ui.download.addEventListener('click', downloadMidi);
+ui.del.addEventListener('click', onDelete);
 window.addEventListener('resize', () => state.melody.length && drawRoll());
