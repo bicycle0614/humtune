@@ -250,9 +250,15 @@ function drawRoll(playheadSec = null) {
     g.roundRect(x(n.start), y(n.midi) + 1, w, Math.max(2, rowH - 2), 3);
     g.fill();
     if (selected) {
+      // Resize handles on both edges.
+      g.fillStyle = '#ffb347';
+      const hh = Math.max(8, rowH - 6);
+      const hy = y(n.midi) + (rowH - hh) / 2;
+      g.fillRect(x(n.start) + 1, hy, 3, hh);
+      g.fillRect(x(n.start) + w - 4, hy, 3, hh);
       g.fillStyle = '#14161c';
       g.font = 'bold 11px sans-serif';
-      if (w > 24 && rowH >= 11) g.fillText(noteName(n.midi), x(n.start) + 4, y(n.midi) + rowH / 2);
+      if (w > 24 && rowH >= 11) g.fillText(noteName(n.midi), x(n.start) + 7, y(n.midi) + rowH / 2);
     }
   });
   if (playheadSec != null) {
@@ -418,41 +424,124 @@ function noteAt(px, py) {
   return -1;
 }
 
-const drag = { active: false, startY: 0, steps: 0, moved: false };
+const MIN_NOTE = 0.08; // seconds
+
+/** Which part of a note a point is on: its left edge, right edge or body. */
+function zoneAt(index, px, pointerType) {
+  const n = transposedMelody()[index];
+  const x0 = LABEL_W + n.start * PX_PER_SEC;
+  const w = n.duration * PX_PER_SEC;
+  const handle = Math.min(pointerType === 'touch' ? 18 : 10, w / 3);
+  if (px >= x0 + w - handle) return 'right';
+  if (px <= x0 + handle) return 'left';
+  return 'move';
+}
+
+const drag = { mode: null, startX: 0, startY: 0, orig: null, steps: 0, changed: false, scroll0: 0 };
+
+function rollPoint(e) {
+  const rect = ui.roll.getBoundingClientRect();
+  return [e.clientX - rect.left, e.clientY - rect.top];
+}
 
 function onRollPointerDown(e) {
   if (!state.geom) return;
-  const rect = ui.roll.getBoundingClientRect();
-  const index = noteAt(e.clientX - rect.left, e.clientY - rect.top);
+  const [px, py] = rollPoint(e);
+  const index = noteAt(px, py);
+  drag.startX = e.clientX;
+  drag.startY = e.clientY;
+  drag.changed = false;
+  ui.roll.setPointerCapture(e.pointerId);
   if (index < 0) {
-    if (state.selected >= 0) select(-1);
+    // Empty space: drag to scroll sideways, tap to deselect.
+    drag.mode = 'scroll';
+    drag.scroll0 = ui.roll.parentElement.scrollLeft;
     return;
   }
   stopPlayback();
   if (index !== state.selected) select(index);
-  drag.active = true;
-  drag.startY = e.clientY;
+  drag.mode = zoneAt(index, px, e.pointerType);
+  drag.orig = { ...state.melody[index] };
   drag.steps = 0;
-  drag.moved = false;
   state.rangeLock = { lo: state.geom.lo, hi: state.geom.hi };
-  ui.roll.setPointerCapture(e.pointerId);
+}
+
+function beginChange() {
+  if (!drag.changed) pushUndo();
+  drag.changed = true;
 }
 
 function onRollPointerMove(e) {
-  if (!drag.active) return;
-  const steps = Math.round((drag.startY - e.clientY) / state.geom.rowH);
-  if (steps === drag.steps) return;
-  if (!drag.moved) pushUndo();
-  drag.moved = true;
-  shiftPitch(steps - drag.steps, false);
-  drag.steps = steps;
+  if (!drag.mode) {
+    updateCursor(e);
+    return;
+  }
+  const dx = e.clientX - drag.startX;
+  const dy = e.clientY - drag.startY;
+  if (drag.mode === 'scroll') {
+    if (Math.abs(dx) > 4) drag.changed = true;
+    ui.roll.parentElement.scrollLeft = drag.scroll0 - dx;
+    return;
+  }
+  const i = state.selected;
+  const n = state.melody[i];
+  const prev = state.melody[i - 1];
+  const next = state.melody[i + 1];
+  const prevEnd = prev ? prev.start + prev.duration : 0;
+  const nextStart = next ? next.start : Infinity;
+  const o = drag.orig;
+  const dt = dx / PX_PER_SEC;
+  const oEnd = o.start + o.duration;
+
+  if (drag.mode === 'right') {
+    const dur = Math.max(MIN_NOTE, Math.min(nextStart - o.start, o.duration + dt));
+    if (Math.abs(dx) < 2) return;
+    beginChange();
+    n.duration = dur;
+  } else if (drag.mode === 'left') {
+    if (Math.abs(dx) < 2) return;
+    const start = Math.max(prevEnd, Math.min(oEnd - MIN_NOTE, o.start + dt));
+    beginChange();
+    n.start = start;
+    n.duration = oEnd - start;
+  } else {
+    // Body: up/down changes pitch, left/right moves the note in time.
+    const steps = Math.round(-dy / state.geom.rowH);
+    const moveTime = Math.abs(dx) > 6;
+    if (steps === drag.steps && !moveTime) return;
+    beginChange();
+    if (moveTime) {
+      n.start = Math.max(prevEnd, Math.min(nextStart - o.duration, o.start + dt));
+      // If the gap is smaller than the note, keep it in place.
+      if (n.start + o.duration > nextStart) n.start = o.start;
+    }
+    if (steps !== drag.steps) {
+      n.midi = Math.max(21, Math.min(108, o.midi + steps));
+      drag.steps = steps;
+      refreshView();
+      previewNote(i);
+      return;
+    }
+  }
+  refreshView();
 }
 
 function onRollPointerUp() {
-  if (!drag.active) return;
-  drag.active = false;
+  if (!drag.mode) return;
+  const wasTap = !drag.changed;
+  if (drag.mode === 'scroll' && wasTap && state.selected >= 0) select(-1);
+  drag.mode = null;
   state.rangeLock = null;
   refreshView();
+}
+
+/** Mouse only: show a resize cursor over note edges. */
+function updateCursor(e) {
+  if (e.pointerType !== 'mouse' || !state.geom) return;
+  const [px, py] = rollPoint(e);
+  const index = noteAt(px, py);
+  const zone = index < 0 ? null : zoneAt(index, px, 'mouse');
+  ui.roll.style.cursor = zone === 'move' ? 'grab' : zone ? 'ew-resize' : 'default';
 }
 
 // ---------- Delete ----------

@@ -61,7 +61,7 @@ button.recording { background: var(--rec); color: white; animation: pulse 1.2s i
   border-radius: 12px;
   margin-top: 8px;
 }
-#roll { display: block; height: 260px; touch-action: pan-x; }
+#roll { display: block; height: 260px; touch-action: none; }
 
 .edit-panel { background: var(--panel); border-radius: 12px; padding: 12px; margin-top: 12px; }
 .edit-title { color: var(--muted); margin-bottom: 8px; }
