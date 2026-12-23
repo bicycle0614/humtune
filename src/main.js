@@ -21,6 +21,15 @@ const ui = {
   sensitivity: $('sensitivity'),
   download: $('downloadMidi'),
   del: $('deleteBtn'),
+  undo: $('undoBtn'),
+  editPanel: $('editPanel'),
+  selName: $('selName'),
+  pitchUp: $('pitchUp'),
+  pitchDown: $('pitchDown'),
+  longer: $('longer'),
+  shorter: $('shorter'),
+  deleteNote: $('deleteNote'),
+  deselect: $('deselect'),
 };
 
 const state = {
@@ -28,8 +37,11 @@ const state = {
   raw: null, // model output, reused when sensitivity changes
   melody: [], // [{ start, duration, midi, velocity }]
   recorder: null,
-  playheadStart: null,
   playheadRaf: 0,
+  selected: -1, // index into melody, -1 = nothing selected
+  undo: [], // earlier versions of melody
+  rangeLock: null, // keeps the piano roll still while dragging a note
+  geom: null, // last drawn piano-roll geometry, for hit testing
 };
 
 // ---------- Piano ----------
@@ -152,15 +164,25 @@ async function handleAudio(arrayBuffer) {
 function updateMelody() {
   if (!state.raw) return;
   stopPlayback();
+  if (state.melody.length) pushUndo();
   state.melody = extractMelody(state.raw, Number(ui.sensitivity.value));
+  state.selected = -1;
   ui.result.hidden = false;
   if (state.melody.length === 0) {
     setStatus('沒有聽到清楚的音，試著哼大聲一點，或把靈敏度調高。');
   } else {
     setStatus(`找到 ${state.melody.length} 個音，按「▶ 鋼琴」聽聽看`);
   }
+  refreshView();
+}
+
+function refreshView() {
   const names = transposedMelody().map((n) => noteName(n.midi));
   ui.summary.textContent = names.length ? `音符：${names.join(' ')}` : '';
+  const sel = transposedMelody()[state.selected];
+  ui.editPanel.hidden = !sel;
+  if (sel) ui.selName.textContent = noteName(sel.midi);
+  ui.undo.disabled = state.undo.length === 0;
   drawRoll();
 }
 
@@ -173,8 +195,12 @@ function rollLayout() {
   const notes = transposedMelody();
   const duration = Math.max(state.audioBuffer?.duration || 0, ...notes.map((n) => n.start + n.duration));
   const midis = notes.map((n) => n.midi);
-  const lo = (midis.length ? Math.min(...midis) : 60) - 2;
-  const hi = (midis.length ? Math.max(...midis) : 72) + 2;
+  let lo = (midis.length ? Math.min(...midis) : 60) - 2;
+  let hi = (midis.length ? Math.max(...midis) : 72) + 2;
+  if (state.rangeLock) {
+    lo = Math.min(lo, state.rangeLock.lo);
+    hi = Math.max(hi, state.rangeLock.hi);
+  }
   return { notes, duration, lo, hi };
 }
 
@@ -195,6 +221,7 @@ function drawRoll(playheadSec = null) {
   const rowH = cssH / rows;
   const y = (midi) => (hi - midi) * rowH;
   const x = (sec) => LABEL_W + sec * PX_PER_SEC;
+  state.geom = { lo, hi, rowH };
 
   // Rows: black keys darker, C rows labelled.
   for (let m = lo; m <= hi; m++) {
@@ -204,7 +231,7 @@ function drawRoll(playheadSec = null) {
     g.fillStyle = '#9aa1b2';
     g.font = '11px sans-serif';
     g.textBaseline = 'middle';
-    if (m % 12 === 0 || rows <= 14) g.fillText(noteName(m), 4, y(m) + rowH / 2);
+    if (m % 12 === 0 || rowH >= 12) g.fillText(noteName(m), 4, y(m) + rowH / 2);
   }
   // Second grid lines.
   g.strokeStyle = '#2d313c';
@@ -215,13 +242,19 @@ function drawRoll(playheadSec = null) {
     g.stroke();
   }
   // Notes.
-  for (const n of notes) {
-    g.fillStyle = `rgba(255, 179, 71, ${0.55 + 0.45 * n.velocity})`;
+  notes.forEach((n, i) => {
+    const selected = i === state.selected;
+    g.fillStyle = selected ? '#ffffff' : `rgba(255, 179, 71, ${0.55 + 0.45 * n.velocity})`;
     const w = Math.max(3, n.duration * PX_PER_SEC - 1);
     g.beginPath();
     g.roundRect(x(n.start), y(n.midi) + 1, w, Math.max(2, rowH - 2), 3);
     g.fill();
-  }
+    if (selected) {
+      g.fillStyle = '#14161c';
+      g.font = 'bold 11px sans-serif';
+      if (w > 24 && rowH >= 11) g.fillText(noteName(n.midi), x(n.start) + 4, y(n.midi) + rowH / 2);
+    }
+  });
   if (playheadSec != null) {
     g.strokeStyle = '#ffffff';
     g.lineWidth = 2;
@@ -312,6 +345,116 @@ function downloadMidi() {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+// ---------- Editing notes ----------
+
+function pushUndo() {
+  state.undo.push(state.melody.map((n) => ({ ...n })));
+  if (state.undo.length > 50) state.undo.shift();
+}
+
+function undo() {
+  const prev = state.undo.pop();
+  if (!prev) return;
+  stopPlayback();
+  state.melody = prev;
+  if (state.selected >= state.melody.length) state.selected = -1;
+  refreshView();
+}
+
+function previewNote(index) {
+  const n = transposedMelody()[index];
+  if (!n || !piano.loaded) return;
+  Tone.start();
+  piano.triggerAttackRelease(Tone.Frequency(n.midi, 'midi').toNote(), Math.min(n.duration, 0.6));
+}
+
+function select(index) {
+  state.selected = index;
+  refreshView();
+  if (index >= 0) previewNote(index);
+}
+
+function shiftPitch(semitones, record = true) {
+  const n = state.melody[state.selected];
+  if (!n) return;
+  if (record) pushUndo();
+  n.midi = Math.max(21, Math.min(108, n.midi + semitones));
+  refreshView();
+  previewNote(state.selected);
+}
+
+function changeLength(seconds) {
+  const n = state.melody[state.selected];
+  if (!n) return;
+  const next = state.melody[state.selected + 1];
+  const maxDur = next ? next.start - n.start : Infinity;
+  const dur = Math.max(0.08, Math.min(maxDur, n.duration + seconds));
+  if (Math.abs(dur - n.duration) < 0.001) return;
+  pushUndo();
+  n.duration = dur;
+  refreshView();
+}
+
+function deleteSelected() {
+  if (state.selected < 0) return;
+  pushUndo();
+  state.melody.splice(state.selected, 1);
+  state.selected = -1;
+  refreshView();
+}
+
+/** Which note (index) is under a point on the canvas, or -1. */
+function noteAt(px, py) {
+  const { hi, rowH } = state.geom;
+  const notes = transposedMelody();
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    const x0 = LABEL_W + n.start * PX_PER_SEC;
+    const x1 = x0 + Math.max(14, n.duration * PX_PER_SEC); // easy to hit short notes
+    const y0 = (hi - n.midi) * rowH;
+    // Allow a little slack vertically for fingers.
+    if (px >= x0 - 4 && px <= x1 + 4 && py >= y0 - 6 && py <= y0 + rowH + 6) return i;
+  }
+  return -1;
+}
+
+const drag = { active: false, startY: 0, steps: 0, moved: false };
+
+function onRollPointerDown(e) {
+  if (!state.geom) return;
+  const rect = ui.roll.getBoundingClientRect();
+  const index = noteAt(e.clientX - rect.left, e.clientY - rect.top);
+  if (index < 0) {
+    if (state.selected >= 0) select(-1);
+    return;
+  }
+  stopPlayback();
+  if (index !== state.selected) select(index);
+  drag.active = true;
+  drag.startY = e.clientY;
+  drag.steps = 0;
+  drag.moved = false;
+  state.rangeLock = { lo: state.geom.lo, hi: state.geom.hi };
+  ui.roll.setPointerCapture(e.pointerId);
+}
+
+function onRollPointerMove(e) {
+  if (!drag.active) return;
+  const steps = Math.round((drag.startY - e.clientY) / state.geom.rowH);
+  if (steps === drag.steps) return;
+  if (!drag.moved) pushUndo();
+  drag.moved = true;
+  shiftPitch(steps - drag.steps, false);
+  drag.steps = steps;
+}
+
+function onRollPointerUp() {
+  if (!drag.active) return;
+  drag.active = false;
+  state.rangeLock = null;
+  refreshView();
+}
+
 // ---------- Delete ----------
 
 let deleteTimer = 0;
@@ -335,6 +478,8 @@ function onDelete() {
   state.audioBuffer = null;
   state.raw = null;
   state.melody = [];
+  state.undo = [];
+  state.selected = -1;
   originalPlayer.buffer = new Tone.ToneAudioBuffer();
   ui.result.hidden = true;
   ui.summary.textContent = '';
@@ -355,7 +500,21 @@ ui.file.addEventListener('change', async () => {
 ui.playPiano.addEventListener('click', playPiano);
 ui.playOriginal.addEventListener('click', playOriginal);
 ui.stop.addEventListener('click', stopPlayback);
-ui.octave.addEventListener('change', updateMelody);
+ui.octave.addEventListener('change', () => {
+  stopPlayback();
+  refreshView();
+});
+ui.undo.addEventListener('click', undo);
+ui.pitchUp.addEventListener('click', () => shiftPitch(1));
+ui.pitchDown.addEventListener('click', () => shiftPitch(-1));
+ui.longer.addEventListener('click', () => changeLength(0.1));
+ui.shorter.addEventListener('click', () => changeLength(-0.1));
+ui.deleteNote.addEventListener('click', deleteSelected);
+ui.deselect.addEventListener('click', () => select(-1));
+ui.roll.addEventListener('pointerdown', onRollPointerDown);
+ui.roll.addEventListener('pointermove', onRollPointerMove);
+ui.roll.addEventListener('pointerup', onRollPointerUp);
+ui.roll.addEventListener('pointercancel', onRollPointerUp);
 ui.sensitivity.addEventListener('change', updateMelody);
 ui.download.addEventListener('click', downloadMidi);
 ui.del.addEventListener('click', onDelete);

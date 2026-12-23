@@ -34,12 +34,29 @@
         <div class="roll-wrap">
           <canvas id="roll"></canvas>
         </div>
+        <p id="editHint" class="hint">點一下音符可以修改，按住上下拖曳可以改音高。</p>
+
+        <div id="editPanel" class="edit-panel" hidden>
+          <div class="edit-title">選取的音：<strong id="selName"></strong></div>
+          <div class="edit-grid">
+            <button id="pitchUp">▲ 高半音</button>
+            <button id="pitchDown">▼ 低半音</button>
+            <button id="longer">↔ 拉長</button>
+            <button id="shorter">→← 縮短</button>
+            <button id="deleteNote" class="danger">✕ 刪除這個音</button>
+            <button id="deselect">完成</button>
+          </div>
+        </div>
+
         <p id="noteSummary" class="hint"></p>
 
         <div class="row">
           <button id="playPiano" class="primary">▶ 鋼琴</button>
           <button id="playOriginal">▶ 原音</button>
           <button id="stopBtn">■ 停止</button>
+        </div>
+        <div class="row">
+          <button id="undoBtn" disabled>↶ 復原上一步</button>
         </div>
 
         <div class="row settings">
