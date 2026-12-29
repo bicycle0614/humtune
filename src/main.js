@@ -20,6 +20,7 @@ const ui = {
   playPiano: $('playPiano'),
   playOriginal: $('playOriginal'),
   stop: $('stopBtn'),
+  fromStart: $('fromStart'),
   octave: $('octave'),
   sensitivity: $('sensitivity'),
   download: $('downloadMidi'),
@@ -41,6 +42,7 @@ const state = {
   melody: [], // [{ start, duration, midi, velocity }]
   recorder: null,
   playheadRaf: 0,
+  playFrom: 0, // seconds; where playback starts, set by tapping the roll
   selected: -1, // index into melody, -1 = nothing selected
   undo: [], // earlier versions of melody
   rangeLock: null, // keeps the piano roll still while dragging a note
@@ -212,6 +214,8 @@ async function handleAudio(arrayBuffer) {
       return;
     }
     state.audioBuffer = audioBuffer;
+    state.playFrom = 0;
+    ui.fromStart.disabled = true;
     originalPlayer.buffer = new Tone.ToneAudioBuffer(audioBuffer);
 
     setStatus('辨識音符中…（第一次會花比較久，要下載辨識模型）');
@@ -235,6 +239,7 @@ function updateMelody() {
   if (state.melody.length) pushUndo();
   state.melody = extractMelody(state.raw, Number(ui.sensitivity.value));
   state.selected = -1;
+  if (state.playFrom > state.audioBuffer.duration) state.playFrom = 0;
   ui.result.hidden = false;
   if (state.melody.length === 0) {
     setStatus('沒有聽到清楚的音，試著哼大聲一點，或把靈敏度調高。');
@@ -329,6 +334,23 @@ function drawRoll(playheadSec = null) {
       if (w > 24 && rowH >= 11) g.fillText(noteName(n.midi), x(n.start) + 7, y(n.midi) + rowH / 2);
     }
   });
+  // Play-from marker: blue line with a flag at the top.
+  if (state.playFrom > 0) {
+    const px = x(state.playFrom);
+    g.strokeStyle = '#5aa9ff';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(px, 0);
+    g.lineTo(px, cssH);
+    g.stroke();
+    g.fillStyle = '#5aa9ff';
+    g.beginPath();
+    g.moveTo(px - 7, 0);
+    g.lineTo(px + 7, 0);
+    g.lineTo(px, 10);
+    g.closePath();
+    g.fill();
+  }
   if (playheadSec != null) {
     g.strokeStyle = '#ffffff';
     g.lineWidth = 2;
@@ -339,9 +361,9 @@ function drawRoll(playheadSec = null) {
   }
 }
 
-function startPlayhead(total) {
+function startPlayhead(total, from = 0) {
   cancelAnimationFrame(state.playheadRaf);
-  const t0 = Tone.now();
+  const t0 = Tone.now() - from;
   const tick = () => {
     const t = Tone.now() - t0;
     if (t > total + 0.2) {
@@ -354,7 +376,11 @@ function startPlayhead(total) {
     if (px > wrap.scrollLeft + wrap.clientWidth - 40) wrap.scrollLeft = px - 60;
     state.playheadRaf = requestAnimationFrame(tick);
   };
-  ui.roll.parentElement.scrollLeft = 0;
+  const wrap = ui.roll.parentElement;
+  const startPx = LABEL_W + from * PX_PER_SEC;
+  if (startPx < wrap.scrollLeft || startPx > wrap.scrollLeft + wrap.clientWidth - 40) {
+    wrap.scrollLeft = Math.max(0, startPx - 60);
+  }
   tick();
 }
 
@@ -385,18 +411,29 @@ async function playPiano() {
   pianoPart = new Tone.Part((time, n) => {
     piano.triggerAttackRelease(Tone.Frequency(n.midi, 'midi').toNote(), n.duration, time, n.velocity);
   }, notes.map((n) => [n.start, n])).start(0);
-  const transport = Tone.getTransport();
-  transport.start('+0.05');
   const end = Math.max(...notes.map((n) => n.start + n.duration));
-  startPlayhead(end);
+  const from = state.playFrom < end ? state.playFrom : 0;
+  const transport = Tone.getTransport();
+  transport.start('+0.05', from);
+  startPlayhead(end, from);
 }
 
 async function playOriginal() {
   await Tone.start();
   stopPlayback();
   if (!originalPlayer.loaded) return;
-  originalPlayer.start();
-  startPlayhead(state.audioBuffer.duration);
+  const total = state.audioBuffer.duration;
+  const from = state.playFrom < total ? state.playFrom : 0;
+  originalPlayer.start(undefined, from);
+  startPlayhead(total, from);
+}
+
+function setPlayFrom(seconds) {
+  stopPlayback();
+  state.playFrom = Math.max(0, seconds);
+  if (state.playFrom < 0.05) state.playFrom = 0;
+  ui.fromStart.disabled = state.playFrom === 0;
+  drawRoll();
 }
 
 // ---------- MIDI export ----------
@@ -594,10 +631,15 @@ function onRollPointerMove(e) {
   refreshView();
 }
 
-function onRollPointerUp() {
+function onRollPointerUp(e) {
   if (!drag.mode) return;
   const wasTap = !drag.changed;
-  if (drag.mode === 'scroll' && wasTap && state.selected >= 0) select(-1);
+  if (drag.mode === 'scroll' && wasTap) {
+    // Tapping empty space sets where playback starts.
+    const [px] = rollPoint(e);
+    setPlayFrom((px - LABEL_W) / PX_PER_SEC);
+    if (state.selected >= 0) select(-1);
+  }
   drag.mode = null;
   state.rangeLock = null;
   refreshView();
@@ -637,6 +679,7 @@ function onDelete() {
   state.melody = [];
   state.undo = [];
   state.selected = -1;
+  state.playFrom = 0;
   originalPlayer.buffer = new Tone.ToneAudioBuffer();
   ui.result.hidden = true;
   ui.summary.textContent = '';
@@ -657,6 +700,7 @@ ui.file.addEventListener('change', async () => {
 ui.playPiano.addEventListener('click', playPiano);
 ui.playOriginal.addEventListener('click', playOriginal);
 ui.stop.addEventListener('click', stopPlayback);
+ui.fromStart.addEventListener('click', () => setPlayFrom(0));
 ui.octave.addEventListener('change', () => {
   stopPlayback();
   refreshView();

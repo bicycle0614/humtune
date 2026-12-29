@@ -39,7 +39,7 @@
         <div class="roll-wrap">
           <canvas id="roll"></canvas>
         </div>
-        <p id="editHint" class="hint">點一下音符可以修改。拖音符的左右邊緣可以縮短拉長，拖中間可以改音高或移動位置。</p>
+        <p id="editHint" class="hint">點空白處設定播放起點（藍線）。點一下音符可以修改。拖音符的左右邊緣可以縮短拉長，拖中間可以改音高或移動位置。</p>
 
         <div id="editPanel" class="edit-panel" hidden>
           <div class="edit-title">選取的音：<strong id="selName"></strong></div>
@@ -59,6 +59,7 @@
           <button id="playPiano" class="primary">▶ 鋼琴</button>
           <button id="playOriginal">▶ 原音</button>
           <button id="stopBtn">■ 停止</button>
+          <button id="fromStart" disabled>⏮ 從頭</button>
         </div>
         <div class="row">
           <button id="undoBtn" disabled>↶ 復原上一步</button>
