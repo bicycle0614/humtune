@@ -2,7 +2,7 @@ import * as Tone from 'tone';
 import { Midi } from '@tonejs/midi';
 import { toModelBuffer, analyze, extractMelody, trimSilence } from './transcribe.js';
 import {
-  ALL_KEYS, MOODS, detectKey, estimateTempo, inKey, keyId, keyLabel, makeChords,
+  ALL_KEYS, GRIDS, MOODS, quantize, detectKey, estimateTempo, inKey, keyId, keyLabel, makeChords,
   parseKeyId, snapToKey, voiceChord,
 } from './theory.js';
 
@@ -33,6 +33,8 @@ const ui = {
   mood: $('mood'),
   moodDesc: $('moodDesc'),
   chordsOn: $('chordsOn'),
+  grid: $('grid'),
+  quantizeBtn: $('quantizeBtn'),
   octave: $('octave'),
   sensitivity: $('sensitivity'),
   download: $('downloadMidi'),
@@ -321,6 +323,16 @@ function fixWrongNotes() {
   refreshView();
 }
 
+function quantizeMelody() {
+  if (!state.melody.length || !state.tempo) return;
+  stopPlayback();
+  pushUndo();
+  state.melody = quantize(state.melody, state.tempo, Number(ui.grid.value));
+  if (state.selected >= state.melody.length) state.selected = -1;
+  setStatus('已對齊節拍，不滿意可以按「↶ 復原上一步」');
+  refreshView();
+}
+
 function setupTheoryControls() {
   ui.keySelect.innerHTML = '<option value="auto">自動</option>' +
     ALL_KEYS.map((k) => `<option value="${keyId(k)}">${keyLabel(k)}</option>`).join('');
@@ -330,6 +342,9 @@ function setupTheoryControls() {
     refreshView();
   });
   ui.fixKey.addEventListener('click', fixWrongNotes);
+  ui.grid.innerHTML = GRIDS.map((g) => `<option value="${g.id}">${g.name}</option>`).join('');
+  ui.grid.value = '8';
+  ui.quantizeBtn.addEventListener('click', quantizeMelody);
   ui.bpm.addEventListener('input', () => {
     stopPlayback();
     refreshView();

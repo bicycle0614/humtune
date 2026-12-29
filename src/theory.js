@@ -216,3 +216,47 @@ export function voiceChord(chord) {
   const fifth = base + 7;
   return [bass, base, third, fifth];
 }
+
+// ---------- Quantize ----------
+
+export const GRIDS = [
+  { id: 4, name: '四分音符（一拍，比較整齊）' },
+  { id: 8, name: '八分音符（半拍，推薦）' },
+  { id: 16, name: '十六分音符（四分之一拍，保留細節）' },
+];
+
+/**
+ * Line notes up with the beat: move each start to the nearest grid line
+ * and round each length to whole grid steps. Small gaps between notes are
+ * closed so the melody flows; notes never overlap.
+ * grid: 4 = quarter notes, 8 = eighths, 16 = sixteenths.
+ */
+export function quantize(melody, tempo, grid = 8) {
+  const step = (60 / tempo.bpm) * (4 / grid);
+  const snap = (t) => tempo.offset + Math.round((t - tempo.offset) / step) * step;
+  const out = [];
+  for (const n of melody) {
+    const start = Math.max(tempo.offset, snap(n.start));
+    const prev = out[out.length - 1];
+    // Two notes landing on the same grid line: keep the longer one.
+    if (prev && Math.abs(prev.start - start) < step / 2) {
+      if (n.duration > prev.duration) Object.assign(prev, { ...n, start });
+      continue;
+    }
+    out.push({ ...n, start });
+  }
+  for (let i = 0; i < out.length; i++) {
+    const n = out[i];
+    const next = out[i + 1];
+    let steps = Math.max(1, Math.round(n.duration / step));
+    let end = n.start + steps * step;
+    if (next) {
+      const gap = next.start - end;
+      // Close gaps shorter than one step, and never run into the next note.
+      if (gap < step - 1e-6) end = next.start;
+    }
+    n.duration = Math.max(step, end - n.start);
+    if (next && n.start + n.duration > next.start) n.duration = next.start - n.start;
+  }
+  return out;
+}
