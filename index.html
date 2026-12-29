@@ -78,6 +78,29 @@
           </label>
         </div>
 
+        <section class="helper">
+          <h2>🎵 樂理小幫手</h2>
+
+          <h3>調性</h3>
+          <p class="hint">調性就像一首歌的「家」，決定哪些音放在一起好聽。程式會自動猜，猜錯可以自己換。</p>
+          <select id="keySelect"></select>
+          <p id="keyHint" class="hint"></p>
+          <button id="fixKey" class="wide">🎯 修正走音</button>
+
+          <h3>速度</h3>
+          <p class="hint">每分鐘幾拍（BPM），決定小節線的位置。和弦對不上拍子的話，拉這裡調整。</p>
+          <div class="bpm-row">
+            <input id="bpm" type="range" min="50" max="180" step="1" value="100" />
+            <span id="bpmValue">100</span>
+          </div>
+
+          <h3>和弦伴奏</h3>
+          <p class="hint">選一種感覺，每個小節會配一個和弦（顯示在鋼琴捲簾上方）。</p>
+          <select id="mood"></select>
+          <p id="moodDesc" class="hint"></p>
+          <label class="check"><input id="chordsOn" type="checkbox" /> 播放時加上和弦</label>
+        </section>
+
         <div class="row">
           <button id="downloadMidi">⬇ 下載 MIDI</button>
           <button id="deleteBtn" class="danger">🗑 刪除重錄</button>

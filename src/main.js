@@ -1,6 +1,10 @@
 import * as Tone from 'tone';
 import { Midi } from '@tonejs/midi';
 import { toModelBuffer, analyze, extractMelody, trimSilence } from './transcribe.js';
+import {
+  ALL_KEYS, MOODS, detectKey, estimateTempo, inKey, keyId, keyLabel, makeChords,
+  parseKeyId, snapToKey, voiceChord,
+} from './theory.js';
 
 const MODEL_URL = `${import.meta.env.BASE_URL}model/model.json`;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -21,6 +25,14 @@ const ui = {
   playOriginal: $('playOriginal'),
   stop: $('stopBtn'),
   fromStart: $('fromStart'),
+  keySelect: $('keySelect'),
+  keyHint: $('keyHint'),
+  fixKey: $('fixKey'),
+  bpm: $('bpm'),
+  bpmValue: $('bpmValue'),
+  mood: $('mood'),
+  moodDesc: $('moodDesc'),
+  chordsOn: $('chordsOn'),
   octave: $('octave'),
   sensitivity: $('sensitivity'),
   download: $('downloadMidi'),
@@ -42,6 +54,10 @@ const state = {
   melody: [], // [{ start, duration, midi, velocity }]
   recorder: null,
   playheadRaf: 0,
+  keyChoice: 'auto', // 'auto' or a key id like '0-major'
+  tempo: null, // { bpm, offset }
+  mood: 'auto',
+  chords: [], // [{ start, end, chord }]
   playFrom: 0, // seconds; where playback starts, set by tapping the roll
   selected: -1, // index into melody, -1 = nothing selected
   undo: [], // earlier versions of melody
@@ -68,6 +84,7 @@ const piano = new Tone.Sampler({
 
 const originalPlayer = new Tone.Player().toDestination();
 let pianoPart = null;
+let chordPart = null;
 
 // ---------- Helpers ----------
 
@@ -216,6 +233,8 @@ async function handleAudio(arrayBuffer) {
     state.audioBuffer = audioBuffer;
     state.playFrom = 0;
     ui.fromStart.disabled = true;
+    state.keyChoice = 'auto';
+    ui.keySelect.value = 'auto';
     originalPlayer.buffer = new Tone.ToneAudioBuffer(audioBuffer);
 
     setStatus('辨識音符中…（第一次會花比較久，要下載辨識模型）');
@@ -240,6 +259,8 @@ function updateMelody() {
   state.melody = extractMelody(state.raw, Number(ui.sensitivity.value));
   state.selected = -1;
   if (state.playFrom > state.audioBuffer.duration) state.playFrom = 0;
+  state.tempo = estimateTempo(state.melody);
+  ui.bpm.value = state.tempo.bpm;
   ui.result.hidden = false;
   if (state.melody.length === 0) {
     setStatus('沒有聽到清楚的音，試著哼大聲一點，或把靈敏度調高。');
@@ -256,12 +277,78 @@ function refreshView() {
   ui.editPanel.hidden = !sel;
   if (sel) ui.selName.textContent = noteName(sel.midi);
   ui.undo.disabled = state.undo.length === 0;
+  updateTheory();
   drawRoll();
+}
+
+// ---------- Theory helpers (key, wrong notes, chords) ----------
+
+function currentKey() {
+  if (state.keyChoice !== 'auto') return parseKeyId(state.keyChoice);
+  return detectKey(transposedMelody());
+}
+
+function updateTheory() {
+  const notes = transposedMelody();
+  if (!notes.length) {
+    state.chords = [];
+    return;
+  }
+  const detected = detectKey(notes);
+  ui.keySelect.options[0].textContent = `自動：${keyLabel(detected)}`;
+  const key = currentKey();
+  const wrong = notes.filter((n) => !inKey(n.midi, key)).length;
+  ui.fixKey.disabled = wrong === 0;
+  ui.fixKey.textContent = wrong ? `🎯 修正走音（${wrong} 個）` : '🎯 沒有走音';
+  ui.keyHint.textContent = wrong
+    ? `紅框的 ${wrong} 個音不在「${keyLabel(key)}」裡，聽起來可能怪怪的。可以按下面的按鈕一次修正，或自己點來改。`
+    : `所有的音都在「${keyLabel(key)}」裡。`;
+  if (!state.tempo) state.tempo = estimateTempo(notes);
+  state.tempo = { ...state.tempo, bpm: Number(ui.bpm.value) };
+  ui.bpmValue.textContent = ui.bpm.value;
+  state.chords = makeChords(notes, key, state.tempo, state.mood);
+  const mood = MOODS.find((m) => m.id === state.mood);
+  const names = state.chords.map((c) => c.chord.name).join(' → ');
+  ui.moodDesc.textContent = `${mood.desc} 和弦：${names}`;
+}
+
+function fixWrongNotes() {
+  const key = currentKey();
+  const shift = Number(ui.octave.value);
+  pushUndo();
+  // Snap in the transposed space so octave choice doesn't matter, then undo the shift.
+  state.melody = snapToKey(transposedMelody(), key).map((n) => ({ ...n, midi: n.midi - shift }));
+  refreshView();
+}
+
+function setupTheoryControls() {
+  ui.keySelect.innerHTML = '<option value="auto">自動</option>' +
+    ALL_KEYS.map((k) => `<option value="${keyId(k)}">${keyLabel(k)}</option>`).join('');
+  ui.mood.innerHTML = MOODS.map((m) => `<option value="${m.id}">${m.name}</option>`).join('');
+  ui.keySelect.addEventListener('change', () => {
+    state.keyChoice = ui.keySelect.value;
+    refreshView();
+  });
+  ui.fixKey.addEventListener('click', fixWrongNotes);
+  ui.bpm.addEventListener('input', () => {
+    stopPlayback();
+    refreshView();
+  });
+  ui.mood.addEventListener('change', () => {
+    state.mood = ui.mood.value;
+    stopPlayback();
+    refreshView();
+  });
+  ui.chordsOn.addEventListener('change', () => {
+    stopPlayback();
+    drawRoll();
+  });
 }
 
 // ---------- Piano roll ----------
 
 const PX_PER_SEC = 90;
+const CHORD_LANE = 20; // strip at the top of the roll for chord names
 const LABEL_W = 40;
 
 function rollLayout() {
@@ -280,7 +367,7 @@ function rollLayout() {
 function drawRoll(playheadSec = null) {
   const canvas = ui.roll;
   const { notes, duration, lo, hi } = rollLayout();
-  const cssH = 260;
+  const cssH = 260 + CHORD_LANE;
   const cssW = Math.max(canvas.parentElement.clientWidth, LABEL_W + duration * PX_PER_SEC + 20);
   const dpr = window.devicePixelRatio || 1;
   canvas.style.width = `${cssW}px`;
@@ -291,26 +378,47 @@ function drawRoll(playheadSec = null) {
   g.scale(dpr, dpr);
 
   const rows = hi - lo + 1;
-  const rowH = cssH / rows;
-  const y = (midi) => (hi - midi) * rowH;
+  const rowH = (cssH - CHORD_LANE) / rows;
+  const y = (midi) => CHORD_LANE + (hi - midi) * rowH;
   const x = (sec) => LABEL_W + sec * PX_PER_SEC;
   state.geom = { lo, hi, rowH };
+  const key = notes.length ? currentKey() : null;
+
+  // Chord lane and bar lines.
+  g.fillStyle = '#14161c';
+  g.fillRect(0, 0, cssW, CHORD_LANE);
+  for (const bar of state.chords) {
+    g.strokeStyle = '#3a3f4c';
+    g.beginPath();
+    g.moveTo(x(bar.start), 0);
+    g.lineTo(x(bar.start), cssH);
+    g.stroke();
+    g.fillStyle = ui.chordsOn.checked ? '#5aa9ff' : '#6b7280';
+    g.font = 'bold 12px sans-serif';
+    g.textBaseline = 'middle';
+    g.fillText(bar.chord.name, x(bar.start) + 4, CHORD_LANE / 2);
+  }
 
   // Rows: black keys darker, C rows labelled.
   for (let m = lo; m <= hi; m++) {
     const black = [1, 3, 6, 8, 10].includes(m % 12);
     g.fillStyle = black ? '#191b22' : '#22252e';
     g.fillRect(0, y(m), cssW, rowH);
+    if (key && inKey(m, key)) {
+      // Faint tint on rows that are in the key: "safe" notes.
+      g.fillStyle = 'rgba(90, 169, 255, 0.06)';
+      g.fillRect(0, y(m), cssW, rowH);
+    }
     g.fillStyle = '#9aa1b2';
     g.font = '11px sans-serif';
     g.textBaseline = 'middle';
     if (m % 12 === 0 || rowH >= 12) g.fillText(noteName(m), 4, y(m) + rowH / 2);
   }
-  // Second grid lines.
+  // Second grid lines (only when there are no bar lines).
   g.strokeStyle = '#2d313c';
-  for (let s = 0; s <= duration; s++) {
+  for (let s = 0; s <= duration && !state.chords.length; s++) {
     g.beginPath();
-    g.moveTo(x(s), 0);
+    g.moveTo(x(s), CHORD_LANE);
     g.lineTo(x(s), cssH);
     g.stroke();
   }
@@ -322,6 +430,12 @@ function drawRoll(playheadSec = null) {
     g.beginPath();
     g.roundRect(x(n.start), y(n.midi) + 1, w, Math.max(2, rowH - 2), 3);
     g.fill();
+    if (key && !inKey(n.midi, key)) {
+      g.strokeStyle = '#ff5a5f';
+      g.lineWidth = 2;
+      g.stroke();
+      g.lineWidth = 1;
+    }
     if (selected) {
       // Resize handles on both edges.
       g.fillStyle = '#ffb347';
@@ -392,6 +506,8 @@ function stopPlayback() {
   transport.cancel();
   pianoPart?.dispose();
   pianoPart = null;
+  chordPart?.dispose();
+  chordPart = null;
   piano.releaseAll();
   if (originalPlayer.state === 'started') originalPlayer.stop();
   cancelAnimationFrame(state.playheadRaf);
@@ -411,7 +527,16 @@ async function playPiano() {
   pianoPart = new Tone.Part((time, n) => {
     piano.triggerAttackRelease(Tone.Frequency(n.midi, 'midi').toNote(), n.duration, time, n.velocity);
   }, notes.map((n) => [n.start, n])).start(0);
-  const end = Math.max(...notes.map((n) => n.start + n.duration));
+  if (ui.chordsOn.checked && state.chords.length) {
+    chordPart = new Tone.Part((time, bar) => {
+      const names = voiceChord(bar.chord).map((m) => Tone.Frequency(m, 'midi').toNote());
+      piano.triggerAttackRelease(names, bar.end - bar.start, time, 0.35);
+    }, state.chords.map((b) => [b.start, b])).start(0);
+  }
+  const end = Math.max(
+    ...notes.map((n) => n.start + n.duration),
+    ...(ui.chordsOn.checked ? state.chords.map((b) => b.end) : []),
+  );
   const from = state.playFrom < end ? state.playFrom : 0;
   const transport = Tone.getTransport();
   transport.start('+0.05', from);
@@ -446,6 +571,16 @@ function downloadMidi() {
   for (const n of transposedMelody()) {
     track.addNote({ midi: n.midi, time: n.start, duration: n.duration, velocity: n.velocity });
   }
+  if (ui.chordsOn.checked && state.chords.length) {
+    const chordTrack = midi.addTrack();
+    chordTrack.name = 'Chords';
+    for (const bar of state.chords) {
+      for (const m of voiceChord(bar.chord)) {
+        chordTrack.addNote({ midi: m, time: bar.start, duration: bar.end - bar.start, velocity: 0.5 });
+      }
+    }
+  }
+  midi.header.setTempo(state.tempo?.bpm || 120);
   const blob = new Blob([midi.toArray()], { type: 'audio/midi' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -522,7 +657,7 @@ function noteAt(px, py) {
     const n = notes[i];
     const x0 = LABEL_W + n.start * PX_PER_SEC;
     const x1 = x0 + Math.max(14, n.duration * PX_PER_SEC); // easy to hit short notes
-    const y0 = (hi - n.midi) * rowH;
+    const y0 = CHORD_LANE + (hi - n.midi) * rowH;
     // Allow a little slack vertically for fingers.
     if (px >= x0 - 4 && px <= x1 + 4 && py >= y0 - 6 && py <= y0 + rowH + 6) return i;
   }
@@ -719,4 +854,5 @@ ui.roll.addEventListener('pointercancel', onRollPointerUp);
 ui.sensitivity.addEventListener('change', updateMelody);
 ui.download.addEventListener('click', downloadMidi);
 ui.del.addEventListener('click', onDelete);
+setupTheoryControls();
 window.addEventListener('resize', () => state.melody.length && drawRoll());

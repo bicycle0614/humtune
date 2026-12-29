@@ -61,7 +61,7 @@ button.recording { background: var(--rec); color: white; animation: pulse 1.2s i
   border-radius: 12px;
   margin-top: 8px;
 }
-#roll { display: block; height: 260px; touch-action: none; }
+#roll { display: block; height: 280px; touch-action: none; }
 
 .edit-panel { background: var(--panel); border-radius: 12px; padding: 12px; margin-top: 12px; }
 .edit-title { color: var(--muted); margin-bottom: 8px; }
@@ -82,3 +82,15 @@ select { font: inherit; background: var(--panel); color: var(--text); border: 0;
 .live { position: relative; margin-top: 12px; background: var(--panel); border-radius: 12px; }
 #liveWave { display: block; width: 100%; height: 80px; }
 #liveTime { position: absolute; top: 6px; left: 10px; background: var(--panel); padding: 0 4px; border-radius: 4px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.helper { background: var(--panel); border-radius: 12px; padding: 12px 16px 16px; margin-top: 16px; }
+.helper h2 { margin: 4px 0 8px; font-size: 18px; }
+.helper h3 { margin: 16px 0 2px; font-size: 15px; }
+.helper .hint { margin: 4px 0 8px; }
+.helper select { width: 100%; background: #2a2e39; }
+button.wide { width: 100%; background: #2a2e39; margin-top: 4px; }
+.bpm-row { display: flex; align-items: center; gap: 12px; }
+.bpm-row input { flex: 1; }
+.bpm-row span { min-width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.check input { width: 20px; height: 20px; }
